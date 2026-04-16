@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HarmonyShift - 音高絕對同步版</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+        .note-column {
+            transition: height 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.4s, opacity 0.3s;
+            cursor: pointer;
+        }
+        .note-column:hover { filter: brightness(1.1); }
+        .is-guessing { opacity: 0.5; pointer-events: none; }
+        @keyframes success-flash {
+            0%, 100% { filter: brightness(1); border-color: transparent; }
+            50% { filter: brightness(1.8); border-color: #4ade80; box-shadow: 0 0 20px #4ade80; }
+        }
+        .flash-active { animation: success-flash 0.6s ease-in-out 2; border-width: 4px !important; }
+    </style>
+</head>
+<body class="bg-slate-950 text-white min-h-screen flex flex-col items-center p-4">
+
+    <div id="app" class="w-full max-w-5xl">
+        <header class="text-center mb-6">
+            <h1 class="text-4xl font-black text-blue-500 italic uppercase">HarmonyShift Pro</h1>
+            <div class="mt-4 flex flex-wrap justify-center gap-3">
+                <button @click="mode = 'explore'" :class="mode === 'explore' ? 'bg-blue-600 shadow-lg' : 'bg-slate-800'" class="px-6 py-2 rounded-full font-bold transition">探索模式</button>
+                <button @click="startQuiz('easy')" :class="(mode === 'quiz' && quizLevel === 'easy') ? 'bg-green-600 shadow-lg' : 'bg-slate-800'" class="px-6 py-2 rounded-full font-bold transition">視聽挑戰 (初級)</button>
+                <button @click="startQuiz('hard')" :class="(mode === 'quiz' && quizLevel === 'hard') ? 'bg-purple-600 shadow-lg' : 'bg-slate-800'" class="px-6 py-2 rounded-full font-bold transition">視聽挑戰 (中級)</button>
+            </div>
+        </header>
+
+        <div v-if="mode === 'explore'" class="bg-slate-900 p-6 rounded-3xl border border-slate-800 shadow-2xl mb-8">
+            <div class="grid grid-cols-5 md:grid-cols-10 gap-2 mb-8">
+                <button v-for="key in keys" @click="currentKey = key"
+                        :class="['py-2 rounded-lg font-bold text-xs border-2 transition-all', 
+                        currentKey === key ? 'bg-blue-600 border-blue-400 shadow-lg' : 'bg-slate-800 border-transparent hover:border-slate-700']">
+                    {{ key }}
+                </button>
+            </div>
+            
+            <div class="flex flex-wrap items-center justify-center gap-4">
+                <div class="flex gap-2 bg-black/40 p-2 rounded-2xl border border-white/5">
+                    <button @click="isMinor = false" 
+                            :class="!isMinor ? 'bg-yellow-600 border-yellow-400 shadow-lg scale-105' : 'bg-slate-800 border-transparent text-slate-500'"
+                            class="px-6 py-3 rounded-xl font-black text-xs uppercase border-2 transition-all">☀️ 大調模式</button>
+                    <button @click="isMinor = true" 
+                            :class="isMinor ? 'bg-purple-600 border-purple-400 shadow-lg scale-105' : 'bg-slate-800 border-transparent text-slate-500'"
+                            class="px-6 py-3 rounded-xl font-black text-xs uppercase border-2 transition-all">🌙 小調模式</button>
+                </div>
+
+                <div class="flex bg-slate-800 rounded-xl p-1 border border-white/5">
+                    <button @click="displayVersion = 'solfege'" :class="displayVersion === 'solfege' ? 'bg-cyan-600 text-white' : 'text-slate-400'" class="px-5 py-2 rounded-lg font-black text-xs uppercase">唱名</button>
+                    <button @click="displayVersion = 'pitch'" :class="displayVersion === 'pitch' ? 'bg-emerald-600 text-white' : 'text-slate-400'" class="px-5 py-2 rounded-lg font-black text-xs uppercase">音名</button>
+                </div>
+
+                <button v-if="displayVersion === 'solfege'" @click="hideSolfege = !hideSolfege"
+                        :class="hideSolfege ? 'bg-red-600 border-red-400' : 'bg-slate-700 border-slate-500'"
+                        class="px-6 py-2 rounded-xl font-bold text-xs border-2 transition-all">
+                    {{ hideSolfege ? '顯示全部' : '隱藏 (留La)' }}
+                </button>
+            </div>
+        </div>
+
+        <div v-if="mode === 'quiz'" class="bg-slate-900 p-6 rounded-3xl border shadow-2xl mb-8 text-center"
+             :class="quizLevel === 'easy' ? 'border-green-800' : 'border-purple-800'">
+            <div class="flex justify-between items-center mb-4 px-4">
+                <span class="text-slate-400 font-bold text-sm tracking-widest uppercase">{{ quizLevel === 'easy' ? '初級' : '中級' }} 第 {{ quizStep }}/{{ maxSteps }} 題</span>
+                <span class="text-3xl font-black" :class="quizLevel === 'easy' ? 'text-green-400' : 'text-purple-400'">{{ score }}</span>
+            </div>
+            <div class="h-24 flex flex-col items-center justify-center mb-4">
+                <div v-if="quizStatus === 'playing'" class="text-yellow-400 animate-pulse font-bold text-xl uppercase">🔊 播放中 (2s/音)</div>
+                <div v-if="quizStatus === 'waiting'" class="flex flex-col items-center">
+                    <div class="text-3xl font-black text-white flex items-center gap-3">
+                        <span class="opacity-50 uppercase">{{ quizHints.join(' ') }}</span>
+                        <span class="w-12 h-10 border-b-4 border-blue-500 text-blue-400 animate-bounce">___</span>
+                    </div>
+                </div>
+                <div v-if="quizStatus === 'result'" :class="lastResult === 'correct' ? 'text-green-400' : 'text-red-400'" class="text-3xl font-black">
+                    {{ lastResult === 'correct' ? 'PERFECT!' : 'TRY AGAIN' }}
+                </div>
+            </div>
+            <div class="flex justify-center gap-4">
+                <button @mousedown="playCurrentQuiz" class="bg-slate-700 px-6 py-2 rounded-xl text-xs font-bold uppercase">🔊 重聽題目</button>
+                <button v-if="quizStatus === 'result'" @click="nextQuiz" class="bg-blue-600 px-10 py-2 rounded-xl font-bold">下一題</button>
+            </div>
+        </div>
+
+        <div class="flex items-end justify-center gap-2 md:gap-4 h-[460px] bg-black/40 rounded-[2.5rem] p-6 border border-white/5 relative">
+            <div v-if="quizFinished" class="absolute inset-0 z-50 bg-slate-900/98 flex flex-col items-center justify-center rounded-[2.5rem]">
+                <h2 class="text-5xl font-black text-yellow-400 mb-2 italic">Challenge Done</h2>
+                <p class="text-2xl text-slate-400 mb-8 font-bold">Score: {{ score }}</p>
+                <button @click="mode = 'explore'" class="bg-blue-600 px-12 py-4 rounded-full font-black text-xl hover:scale-110 transition">Back to Explore</button>
+            </div>
+
+            <div v-for="(note, index) in currentScale" :key="index" class="flex-1 flex flex-col items-center h-full justify-end">
+                <div class="mb-4 text-xl md:text-2xl font-black transition-all uppercase" 
+                     :class="[isMinor ? 'text-purple-400' : 'text-yellow-400', quizStatus === 'playing' ? 'opacity-0' : 'opacity-100']">
+                    <span v-if="shouldShowText(note.solfege)">{{ displayVersion === 'solfege' ? note.solfege : note.pitch }}</span>
+                </div>
+
+                <div @mousedown="handleNoteClick(index)" class="note-column w-full rounded-2xl flex items-end justify-center pb-8 border-4 border-transparent shadow-2xl"
+                     :class="{'is-guessing': quizStatus === 'playing', 'flash-active': flashIndices.includes(index)}"
+                     :style="{ height: (20 + (index * 11)) + '%', backgroundColor: isMinor ? '#7c3aed' : '#f59e0b' }">
+                    <div v-if="mode === 'explore' || quizStatus !== 'playing'" class="pointer-events-none">
+                        <span v-if="shouldShowText(note.solfege)" class="text-xl md:text-2xl font-black text-black/80 uppercase">
+                            {{ displayVersion === 'solfege' ? note.solfege : note.pitch }}
+                        </span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const { createApp, ref, computed } = Vue;
+
+        createApp({
+            setup() {
+                const mode = ref('explore'), displayVersion = ref('solfege'), hideSolfege = ref(false);
+                const keys = ['C', 'D', 'E', 'F', 'G', 'A', 'Bb', 'Eb', 'Ab', 'Db'];
+                const currentKey = ref('C'), isMinor = ref(false);
+                const score = ref(0), quizStep = ref(0), quizStatus = ref('none'), quizLevel = ref('easy');
+                const lastResult = ref(''), quizFinished = ref(false), flashIndices = ref([]);
+                const quizHints = ref([]), maxSteps = ref(0);
+
+                const easyPuzzles = [[4, 4], [4, 5], [4, 5, 4], [4, 5, 4, 0]]; 
+                const hardPuzzles = [[4, 4], [4, 5], [4, 5, 4], [4, 5, 4, 5], [4, 5, 4, 5, 7], [4, 5, 4, 5, 7, 0], [4, 0], [4, 2], [4, 0, 2], [4, 0, 0, 2]];
+
+                const synth = new Tone.PolySynth(Tone.Synth).toDestination();
+
+                const shouldShowText = (solfege) => {
+                    if (mode.value === 'quiz') return true;
+                    if (displayVersion.value === 'pitch') return true;
+                    if (!hideSolfege.value) return true;
+                    return solfege.toLowerCase() === 'la';
+                };
+
+                // 核心邏輯：計算物理音高，確保大調 mi = 小調 mi
+                const currentScale = computed(() => {
+                    // 大調與小調唱名
+                    let solf = isMinor.value ? ['la', 'ti', 'do', 're', 'mi', 'fa', 'si', 'la'] : ['do', 're', 'mi', 'fa', 'so', 'la', 'ti', 'do'];
+                    
+                    // 音程差：大調 [0,2,4,5,7,9,11,12] / 和聲小調 [0,2,3,5,7,8,11,12]
+                    // 注意：小調的 la 比大調的 do 低 3 個半音 (minor third)
+                    let steps = isMinor.value ? [0, 2, 3, 5, 7, 8, 11, 12] : [0, 2, 4, 5, 7, 9, 11, 12];
+                    
+                    let root = (mode.value === 'quiz') ? (isMinor.value ? 'A' : 'C') : currentKey.value;
+                    
+                    const chromatic = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+                    const flats = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+                    const useFlats = ['F', 'Bb', 'Eb', 'Ab', 'Db'].includes(root);
+                    const source = useFlats ? flats : chromatic;
+                    
+                    let rootIdx = chromatic.indexOf(root.replace('b', '#'));
+                    
+                    // 音高同步核心：
+                    // A小調的 la(0) 對應 Octave 3 的 A
+                    // C大調的 do(0) 對應 Octave 4 的 C
+                    // 這樣 A小調的 mi(7個半音) = E4，C大調的 mi(4個半音) = E4 -> 完美同步！
+                    let baseOctave = isMinor.value ? 3 : 4;
+
+                    return steps.map((step, i) => {
+                        let totalSteps = rootIdx + step;
+                        let p = source[totalSteps % 12];
+                        let octave = baseOctave + Math.floor(totalSteps / 12);
+                        return { pitch: p, full: p + octave, solfege: solf[i] };
+                    });
+                });
+
+                const startQuiz = (level) => {
+                    mode.value = 'quiz'; quizLevel.value = level; 
+                    isMinor.value = true; currentKey.value = 'A'; // 挑戰預設以 A小調 為主
+                    score.value = 0; quizStep.value = 0; quizFinished.value = false;
+                    maxSteps.value = level === 'easy' ? 4 : 10;
+                    nextQuiz();
+                };
+
+                const nextQuiz = () => {
+                    if (quizStep.value >= maxSteps.value) { quizFinished.value = true; return; }
+                    quizStep.value++; quizStatus.value = 'playing'; flashIndices.value = [];
+                    const puzzles = quizLevel.value === 'easy' ? easyPuzzles : hardPuzzles;
+                    const puzzle = puzzles[quizStep.value - 1];
+                    quizHints.value = puzzle.slice(0, -1).map(idx => currentScale.value[idx].solfege);
+                    setTimeout(playCurrentQuiz, 600);
+                };
+
+                const playCurrentQuiz = async () => {
+                    if (Tone.context.state !== 'running') await Tone.start();
+                    const now = Tone.now();
+                    const puzzles = quizLevel.value === 'easy' ? easyPuzzles : hardPuzzles;
+                    const puzzle = puzzles[quizStep.value - 1];
+                    puzzle.forEach((idx, i) => {
+                        synth.triggerAttackRelease(currentScale.value[idx].full, "2n", now + (i * 2));
+                    });
+                    setTimeout(() => { if(quizStatus.value === 'playing') quizStatus.value = 'waiting'; }, puzzle.length * 2000);
+                };
+
+                const handleNoteClick = (index) => {
+                    if (mode.value === 'explore') { playNote(index); return; }
+                    if (quizStatus.value !== 'waiting') return;
+                    playNote(index);
+                    const puzzles = quizLevel.value === 'easy' ? easyPuzzles : hardPuzzles;
+                    const puzzle = puzzles[quizStep.value - 1];
+                    if (index === puzzle[puzzle.length - 1]) {
+                        score.value += 10; lastResult.value = 'correct'; quizStatus.value = 'result';
+                        triggerFlash(puzzle);
+                    } else {
+                        lastResult.value = 'wrong'; quizStatus.value = 'result';
+                    }
+                };
+
+                const triggerFlash = (puzzle) => {
+                    puzzle.forEach((idx, i) => {
+                        setTimeout(() => { flashIndices.value = [idx]; setTimeout(() => { flashIndices.value = []; }, 800); }, i * 600);
+                    });
+                };
+
+                const playNote = (index) => {
+                    if (Tone.context.state !== 'running') Tone.start();
+                    synth.triggerAttackRelease(currentScale.value[index].full, "4n");
+                };
+
+                return { mode, displayVersion, hideSolfege, keys, currentKey, isMinor, currentScale, score, quizStep, quizStatus, quizLevel, quizHints, maxSteps, lastResult, quizFinished, flashIndices, startQuiz, nextQuiz, playCurrentQuiz, handleNoteClick, shouldShowText };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
